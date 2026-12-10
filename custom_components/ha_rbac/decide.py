@@ -568,9 +568,10 @@ class Decider:
             if kind == KIND_HTTP
             else self._catalog.tier_for(name, payload)
         )
-        if not permissions.tier_allowed(
-            name, tier
-        ) and not self._dashboard_edit_allowed(permissions, kind, name, payload):
+        # A save under a per-dashboard edit grant is bounded by the dashboard it
+        # names (see step 4), so it is worked out once here.
+        dashboard_bound = self._dashboard_edit_allowed(permissions, kind, name, payload)
+        if not permissions.tier_allowed(name, tier) and not dashboard_bound:
             return Decision(
                 allowed=False,
                 reason=REASON_TIER,
@@ -638,7 +639,16 @@ class Decider:
             entities |= entity_ids_in(
                 self._catalog.path_variables(method, path), self._entity_exists
             )
-        key = POLICY_CONTROL if self._is_mutation(kind, name, payload) else POLICY_READ
+        # Putting an entity on a dashboard shows it; it confers no control. So a
+        # dashboard-edit save asks only that every entity it names be readable.
+        if dashboard_bound:
+            key = POLICY_READ
+        else:
+            key = (
+                POLICY_CONTROL
+                if self._is_mutation(kind, name, payload)
+                else POLICY_READ
+            )
 
         # 3. Resource gate. Every entity the request names must be permitted.
         #    A read of the recorded past is the one read a grant widens: an
@@ -681,7 +691,16 @@ class Decider:
 
         # 4. Boundedness. A payload that names nothing, or that carries a
         #    template, does not constrain its own command.
-        if not is_bounded(found):
+        #
+        #    Except a save under a per-dashboard edit grant, which is bounded by
+        #    the dashboard it names: it changes that one layout and nothing else.
+        #    Lovelace names entities under its own `entity`/`entities` keys, which
+        #    no resource walk recognises, so a real dashboard always looked like
+        #    a mutation naming nothing (upstream #102); and a Jinja template in a
+        #    card is only stored here, to be rendered later under the viewer's own
+        #    permissions by `render_template`, which is gated on its own. The
+        #    entities the config does name were checked for read in step 3.
+        if not dashboard_bound and not is_bounded(found):
             # A service call that names no entity is not unbounded, it is bound
             # by the service. `persistent_notification.create`, `notify.*` and
             # `homeassistant.restart` all target nothing, and refusing the lot
