@@ -784,11 +784,16 @@ class RbacProxy:
                 for name, value in result.headers.items()
                 if name not in RESPONSE_HEADERS_FILTER
             )
-            content_type = (
-                result.headers.get(hdrs.CONTENT_TYPE, "application/octet-stream")
-                .partition(";")[0]
-                .strip()
+
+            # content type is used for classification by filter rules, but
+            # the original header must be forwarded unmodified to retain
+            # extra parameters like "boundary" of `multipart/x-mixed-replace`.
+
+            content_type_header = result.headers.get(
+                hdrs.CONTENT_TYPE, "application/octet-stream"
             )
+            content_type = content_type_header.partition(";")[0].strip()
+
 
             if must_be_empty_body(method, result.status):
                 return web.Response(headers=headers, status=result.status)
@@ -864,15 +869,15 @@ class RbacProxy:
             length = result.headers.get(hdrs.CONTENT_LENGTH)
             if length is not None and int(length) <= MAX_BUFFERED_RESPONSE_SIZE:
                 body = await result.read()
+                headers[hdrs.CONTENT_TYPE] = content_type_header
                 return web.Response(
                     body=body,
                     status=result.status,
                     headers=headers,
-                    content_type=content_type,
                 )
 
             response = web.StreamResponse(status=result.status, headers=headers)
-            response.content_type = content_type
+            response.headers[hdrs.CONTENT_TYPE] = content_type_header
             await response.prepare(request)
             try:
                 async for chunk, _ in result.content.iter_chunks():
