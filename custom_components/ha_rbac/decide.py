@@ -638,7 +638,21 @@ class Decider:
             entities |= entity_ids_in(
                 self._catalog.path_variables(method, path), self._entity_exists
             )
-        key = POLICY_CONTROL if self._is_mutation(kind, name, payload) else POLICY_READ
+        # A role holding the templates capability may render a template even
+        # when its payload carries something that looks service-shaped. Custom
+        # cards put arbitrary keys in `variables`, and `_invokes_a_service`
+        # reads those as a call, which classified this read as a mutation and
+        # refused it as unbounded. `render_template` is judged by its response:
+        # every result reports the entities the render actually read, and the
+        # filter narrows them to what the role may see. The read gates below
+        # still run, attribute hiding included.
+        template_read = (
+            kind == KIND_WS
+            and name == "render_template"
+            and permissions.allows_unbounded_templates
+        )
+        mutation = self._is_mutation(kind, name, payload) and not template_read
+        key = POLICY_CONTROL if mutation else POLICY_READ
 
         # 3. Resource gate. Every entity the request names must be permitted.
         #    A read of the recorded past is the one read a grant widens: an
@@ -686,7 +700,7 @@ class Decider:
             # by the service. `persistent_notification.create`, `notify.*` and
             # `homeassistant.restart` all target nothing, and refusing the lot
             # left a role unable to make a notification.
-            if (
+            if not template_read and (
                 service_decision := self._decide_service(
                     permissions,
                     payload,
@@ -697,7 +711,7 @@ class Decider:
             ) is not None:
                 return service_decision
 
-            if self._is_mutation(kind, name, payload):
+            if mutation:
                 return Decision(
                     allowed=False,
                     reason=REASON_UNBOUNDED,

@@ -1066,10 +1066,10 @@ class HaRbacPanel extends HTMLElement {
         Ticked, it is a job this role does too. Leave them all off and the role
         can live in the house without changing how it works: it reads and
         controls the entities allowed above and reaches no settings at all.
-        Tick any job other than notifications and Home Assistant's Settings
-        sidebar appears for this role, since that's where the job is done.
-        Settings pages it wasn't given show in the menu and refuse
-        everything inside them.</p>
+        Tick any job in this section and Home Assistant's Settings sidebar
+        appears for this role, since that's where the job is done. Notifications
+        stay in the bell, so they do not add it. Settings pages it wasn't given
+        show in the menu and refuse everything inside them.</p>
       <div class="cap">
         <ha-checkbox id="tier-admin"
           ${(draft.tiers || {}).max === "admin" ? "checked" : ""}
@@ -1080,24 +1080,23 @@ class HaRbacPanel extends HTMLElement {
             anything Home Assistant adds in future.</p>
         </div>
       </div>
-      <div id="caps">${(this._catalog ? this._catalog.capabilities || [] : [])
-        .map(
-          (cap) => `<div class="cap indent">
-            <ha-checkbox data-cap="${esc(cap.id)}"
-              ${(draft.capabilities || []).includes(cap.id) ? "checked" : ""}
-              ${locked ? "disabled" : ""}></ha-checkbox>
-            <div class="cap-text">
-              <div class="cap-title">${esc(cap.title)}</div>
-              <p class="hint">${esc(cap.description)}</p>
-            </div>
-          </div>`
-        )
-        .join("")}</div>
+      <div id="caps">${this._capabilityRows("administration")}</div>
       <ha-alert alert-type="warning">Automations, scripts and scenes run as Home
         Assistant itself, not as the person who wrote them — exactly as they do
         without this integration. So whoever can write one can make it do
         anything, whatever the rest of their role says. Grant those three to
         someone you trust, not to someone you are trying to contain.</ha-alert>
+        </div>
+      </ha-expansion-panel>
+
+      <ha-expansion-panel data-section="additional" data-title="Additional permissions"
+        header="Additional permissions">
+        <div class="card-content">      <p class="hint">These are allowed without opening Home Assistant's
+        Settings. Custom dashboards and the Companion app use them: render
+        templates in custom cards, subscribe to the notification bell, and fire
+        events. Ticking one here does not report the role as an administrator or
+        add the Settings sidebar.</p>
+      <div id="additional-caps">${this._capabilityRows("additional")}</div>
         </div>
       </ha-expansion-panel>
 
@@ -1302,6 +1301,40 @@ class HaRbacPanel extends HTMLElement {
   }
 
   /**
+   * The capability checkboxes for one editor section. Which section a
+   * capability belongs to is the catalogue's call, so a capability whose job
+   * is not done in Settings can sit somewhere other than Administration
+   * without a second list to keep in step.
+   */
+  _capabilityRows(section) {
+    const draft = this._draft || {};
+    const locked = draft.system_generated;
+    return (this._catalog ? this._catalog.capabilities || [] : [])
+      .filter((cap) => (cap.section || "administration") === section)
+      .map(
+        (cap) => `<div class="cap indent">
+            <ha-checkbox data-cap="${esc(cap.id)}"
+              ${(draft.capabilities || []).includes(cap.id) ? "checked" : ""}
+              ${locked ? "disabled" : ""}></ha-checkbox>
+            <div class="cap-text">
+              <div class="cap-title">${esc(cap.title)}</div>
+              <p class="hint">${esc(cap.description)}</p>
+            </div>
+          </div>`
+      )
+      .join("");
+  }
+
+  /** The capabilities this role holds in one editor section. */
+  _chosenCapabilities(section) {
+    const chosen = (this._draft || {}).capabilities || [];
+    return (this._catalog ? this._catalog.capabilities || [] : [])
+      .filter((cap) => (cap.section || "administration") === section)
+      .map((cap) => cap.id)
+      .filter((id) => chosen.includes(id));
+  }
+
+  /**
    * How much of the settings a role reaches is one question, so it is one
    * list: "All settings" over the parts it covers. It began as a dropdown
    * beside the list, which read as two controls that could contradict each
@@ -1315,7 +1348,11 @@ class HaRbacPanel extends HTMLElement {
     if (!everything) return;
     const locked = (this._draft || {}).system_generated;
     const chosen = this._draft.capabilities || [];
-    root.querySelectorAll("[data-cap]").forEach((box) => {
+    // "A full administrator" is the Settings ceiling, so it covers the
+    // Administration list only. Additional permissions stay independent: the
+    // templates capability is still needed to judge a custom card's render as
+    // a read even when the ceiling is already administrative.
+    root.querySelectorAll("#caps [data-cap]").forEach((box) => {
       // While "All settings" is on, the children show what it covers rather
       // than what was picked. The pick itself is held on the draft, so turning
       // it off again puts the ticks back where they were.
@@ -1551,8 +1588,12 @@ class HaRbacPanel extends HTMLElement {
       }
       case "admin": {
         if ((draft.tiers || {}).max === "admin") return "A full administrator";
-        const n = (draft.capabilities || []).length;
+        const n = this._chosenCapabilities("administration").length;
         return n ? `${n} of the settings` : "No settings";
+      }
+      case "additional": {
+        const n = this._chosenCapabilities("additional").length;
+        return n ? `${n} allowed` : "Nothing allowed";
       }
       case "hours": {
         const windows = draft.schedule.filter(

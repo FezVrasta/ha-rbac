@@ -1060,6 +1060,7 @@ async def test_an_administrative_capability_reports_the_role_as_admin(
 
     assert _is_admin(_role(capabilities=["automations", "devices"])) is True
     assert _is_admin(_role(capabilities=["notifications"])) is False
+    assert _is_admin(_role(capabilities=["templates"])) is False
     assert _is_admin(_role()) is False
 
 

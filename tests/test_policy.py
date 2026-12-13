@@ -27,6 +27,7 @@ from custom_components.ha_rbac.catalog import Catalog
 from custom_components.ha_rbac.const import (
     GRANT_HISTORY,
     GRANT_LOGBOOK,
+    ROLE_ADMIN,
     ROLE_EDITOR,
     TIER_ADMIN,
     TIER_OPEN,
@@ -327,6 +328,59 @@ async def test_a_capability_grants_the_commands_it_names(hass: HomeAssistant) ->
     ), "the REST half of the automation editor has to come with it"
     assert permissions.tier_allowed("backup/generate", TIER_ADMIN) is False
     assert permissions.tier_allowed("config/auth/create", TIER_ADMIN) is False
+
+
+async def test_the_templates_capability_grants_exactly_three_requests(
+    hass: HomeAssistant,
+) -> None:
+    """One switch for the dashboard and phone, without opening the rest.
+
+    `fire_event` is administrative, so the capability has to raise the ceiling
+    for it. `persistent_notification/subscribe` sits inside a withheld
+    namespace, so only that one command may escape. And the switch is not a
+    Settings job: holding it must not report the role as an administrator.
+    """
+    role = compile_role(
+        hass,
+        {
+            "id": "r",
+            "name": "R",
+            "capabilities": ["templates"],
+            "tiers": {"max": TIER_USER, "allow": [], "deny": []},
+        },
+        PermissionLookup(er.async_get(hass), dr.async_get(hass)),
+    )
+    permissions = Permissions(roles=[role])
+
+    assert permissions.tier_allowed("render_template", TIER_OPEN) is True
+    assert (
+        permissions.tier_allowed("persistent_notification/subscribe", TIER_OPEN)
+        is True
+    )
+    assert permissions.tier_allowed("fire_event", TIER_ADMIN) is True
+    # The rest of the bell and the administrative surface stay out.
+    assert permissions.tier_allowed("persistent_notification/get", TIER_OPEN) is False
+    assert permissions.tier_allowed("config/auth/create", TIER_ADMIN) is False
+    assert permissions.tier_allowed("backup/generate", TIER_ADMIN) is False
+    assert role.allows_unbounded_templates is True
+    assert role.reaches_settings is False
+
+
+async def test_the_administrator_preset_holds_the_client_tools_switch(
+    hass: HomeAssistant,
+) -> None:
+    """Full access includes the read judgement the switch carries.
+
+    The administrative ceiling reaches every command, but `render_template`
+    only counts as a read when the capability is held. The preset is what a
+    non-owner administrator falls back to, so it has to carry the flag.
+    """
+    preset = default_roles()[ROLE_ADMIN]
+    assert "templates" in preset["capabilities"]
+
+    role = compile_role(hass, preset, _lookup(hass))
+    assert role.allows_unbounded_templates is True
+    assert role.reaches_settings is False
 
 
 async def test_an_unknown_capability_grants_nothing_and_is_kept(

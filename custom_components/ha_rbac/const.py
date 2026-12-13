@@ -58,6 +58,14 @@ ROLE_EDITOR: Final = "editor"
 ROLE_USER: Final = "user"
 ROLE_READ_ONLY: Final = "read_only"
 
+# A capability for dashboards and phones rather than Home Assistant's Settings
+# pages. Custom cards render templates, the Companion app fires events, and the
+# notification bell subscribes over the websocket. Each request is refused today
+# for a different reason -- a withheld namespace, a boundedness rule that
+# mistakes a template for a mutation, and an administrative tier -- so they are
+# grouped here rather than left to be granted one raw glob at a time.
+CAPABILITY_TEMPLATES: Final = "templates"
+
 # Named parts of the administrative surface, so that granting one does not mean
 # writing a glob. The commands themselves are still derived -- this only says
 # which of them belong together under a name an administrator recognises,
@@ -173,6 +181,27 @@ CAPABILITIES: Final = (
         "patterns": ("backup/*",),
     },
     {
+        "id": CAPABILITY_TEMPLATES,
+        "title": "Templates and client tools",
+        "description": (
+            "Let dashboards and the Companion app render templates, subscribe "
+            "to the notification bell, and fire events. Custom cards such as "
+            "card_mod need this."
+        ),
+        # Deliberately exact. `persistent_notification/*` would hand over the
+        # whole bell, including notifications the role was never refused, and
+        # this capability exists to unblock the three requests named above. The
+        # bell's `subscribe` command is not repeated here: it is a narrow
+        # release from the Notifications capability, below.
+        "patterns": ("render_template", "fire_event"),
+        # The switch lives under Additional permissions rather than
+        # Administration, because the job is done in a dashboard or on a phone.
+        # Holding it must not report the user as an administrator, which would
+        # offer every Settings page.
+        "settings": False,
+        "section": "additional",
+    },
+    {
         "id": "notifications",
         "title": "Notifications",
         "description": (
@@ -187,24 +216,59 @@ CAPABILITIES: Final = (
     },
 )
 
-# What a role that does not hold a `default_deny` capability may not run.
+# What a role that neither holds a `default_deny` capability nor explicitly
+# names one of its commands may not run.
 WITHHELD_UNLESS_GRANTED: Final[dict[str, tuple[str, ...]]] = {
     capability["id"]: capability["patterns"]
     for capability in CAPABILITIES
     if capability.get("default_deny")
 }
 
+# Commands a capability releases from a namespace another capability owns.
+# Kept out of `patterns` so that a command still belongs to one group in the
+# editor: `persistent_notification/subscribe` is the bell's command, and the
+# templates switch is allowed to unblock that one without claiming the bell.
+CAPABILITY_RELEASES: Final[dict[str, tuple[str, ...]]] = {
+    CAPABILITY_TEMPLATES: ("persistent_notification/subscribe",),
+}
+
 # The capabilities whose job is done in Home Assistant's Settings pages. Holding
 # one is useless without the Settings sidebar, which the frontend shows only to
-# a user it believes is an administrator. Notifications live in the bell.
+# a user it believes is an administrator. Notifications live in the bell, and
+# templates and events live in the dashboard or the phone, so neither counts.
 SETTINGS_CAPABILITIES: Final[frozenset[str]] = frozenset(
     capability["id"]
     for capability in CAPABILITIES
-    if not capability.get("default_deny")
+    if capability.get("settings", True) and not capability.get("default_deny")
 )
 
+# The patterns a capability actually stands for, including the narrow releases
+# it is allowed to make from another group. The catalogue still lists only
+# `patterns`, so a command keeps one owner in the editor.
 CAPABILITY_PATTERNS: Final[dict[str, tuple[str, ...]]] = {
-    capability["id"]: capability["patterns"] for capability in CAPABILITIES
+    capability["id"]: (
+        *capability["patterns"],
+        *CAPABILITY_RELEASES.get(capability["id"], ()),
+    )
+    for capability in CAPABILITIES
+}
+
+# Other names accepted for the same switch. A role stores capability names
+# rather than the patterns they expand to, and a role written by a client that
+# spelled this one differently must keep working. They are aliases rather than
+# separate entries: the panel shows one switch, and each name reaches exactly
+# the same three requests.
+CAPABILITY_ALIASES: Final[dict[str, str]] = {
+    CAPABILITY_TEMPLATES: CAPABILITY_TEMPLATES,
+    "template": CAPABILITY_TEMPLATES,
+    "render_template": CAPABILITY_TEMPLATES,
+    "client_tools": CAPABILITY_TEMPLATES,
+    "raw": CAPABILITY_TEMPLATES,
+    "raw_access": CAPABILITY_TEMPLATES,
+    "developer": CAPABILITY_TEMPLATES,
+    "developer_tools": CAPABILITY_TEMPLATES,
+    "api": CAPABILITY_TEMPLATES,
+    "api_access": CAPABILITY_TEMPLATES,
 }
 
 # Role sections that grant reading an entity's recorded *past* without granting
