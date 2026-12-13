@@ -742,6 +742,7 @@ class Catalog:
                 "id": capability["id"],
                 "title": capability["title"],
                 "description": capability["description"],
+                "section": capability.get("section", "administration"),
                 "commands": sorted(
                     command
                     for command in self._commands

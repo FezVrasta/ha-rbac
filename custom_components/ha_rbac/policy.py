@@ -49,7 +49,9 @@ from homeassistant.helpers import (
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CAPABILITY_ALIASES,
     CAPABILITY_PATTERNS,
+    CAPABILITY_TEMPLATES,
     GRANT_SECTIONS,
     ROLE_ADMIN,
     ROLE_EDITOR,
@@ -435,7 +437,7 @@ def capability_patterns(capabilities: Any) -> list[str]:
     return [
         pattern
         for name in capabilities
-        for pattern in CAPABILITY_PATTERNS.get(name, ())
+        for pattern in CAPABILITY_PATTERNS.get(CAPABILITY_ALIASES.get(name, name), ())
     ]
 
 
@@ -455,6 +457,7 @@ def default_roles() -> dict[str, dict[str, Any]]:
             "allow": {CAT_ENTITIES: True},
             "deny": {},
             "tiers": {"max": TIER_ADMIN, "allow": ["*"], "deny": []},
+            "capabilities": [CAPABILITY_TEMPLATES],
         },
         ROLE_EDITOR: {
             "id": ROLE_EDITOR,
@@ -917,6 +920,10 @@ class CompiledRole:
     tier_max: str
     tier_allow: list[str]
     tier_deny: list[str]
+    # Commands a role may not run unless it names one explicitly. Kept apart
+    # from `tier_deny` so an explicit allow can release one without also
+    # defeating the baseline or a role's own denial.
+    tier_withheld: list[str]
     app_allow: list[str]
     app_deny: list[str]
     # url_path globs this role may edit the configuration of, independent of
@@ -930,6 +937,10 @@ class CompiledRole:
     # Holds a capability whose job is done in the Settings pages, which the
     # frontend offers only to a user it believes is an administrator.
     reaches_settings: bool
+    # Holds the templates capability, whose `render_template` is a read even
+    # when its payload contains something service-shaped. The response filter
+    # is what judges it, so the ordinary read gates still apply.
+    allows_unbounded_templates: bool
     attribute_rules: "list[CompiledAttributeRule]"
     choice_rules: "list[CompiledChoiceRule]"
     # Grant rules per section of `GRANT_SECTIONS`, keyed by section name. Every
@@ -1011,20 +1022,22 @@ def compile_role(
     attributes = role.get("attributes") or {}
     choices = role.get("choices") or {}
     tier_max = _tier_ceiling(tiers.get("max"))
-    tier_allow = [
-        *capability_patterns(role.get("capabilities")),
-        *(tiers.get("allow") or []),
-    ]
+    capabilities = role.get("capabilities") or []
+    held_capabilities = {CAPABILITY_ALIASES.get(name, name) for name in capabilities}
+    granted_patterns = capability_patterns(capabilities)
+    tier_allow = [*granted_patterns, *(tiers.get("allow") or [])]
     # Held-by-default capabilities are open to every role, so a role that does
     # not name one has to refuse it. An administrative ceiling is left alone: it
-    # reaches everything else too.
+    # reaches everything else too. These are kept apart from `tier_deny` because
+    # an explicit grant may release one command inside a withheld namespace --
+    # the templates capability releases the bell's `subscribe` and nothing else.
     withheld = (
         []
         if tier_max == TIER_ADMIN
         else [
             pattern
             for capability, patterns in WITHHELD_UNLESS_GRANTED.items()
-            if capability not in (role.get("capabilities") or [])
+            if capability not in held_capabilities
             for pattern in patterns
         ]
     )
@@ -1043,14 +1056,14 @@ def compile_role(
         cap_fn=compile_caps(allow_policy.get(CAT_ENTITIES), perm_lookup),
         tier_max=tier_max,
         tier_allow=tier_allow,
-        tier_deny=[*BASELINE_DENY, *withheld, *(tiers.get("deny") or [])],
+        tier_deny=[*BASELINE_DENY, *(tiers.get("deny") or [])],
+        tier_withheld=withheld,
         app_allow=list(apps.get("allow") or []),
         app_deny=list(apps.get("deny") or []),
         dashboard_edit=list(apps.get("dashboard_edit") or []),
         report_as_admin=bool(apps.get("report_as_admin")),
-        reaches_settings=bool(
-            SETTINGS_CAPABILITIES.intersection(role.get("capabilities") or [])
-        ),
+        reaches_settings=bool(SETTINGS_CAPABILITIES.intersection(held_capabilities)),
+        allows_unbounded_templates=CAPABILITY_TEMPLATES in held_capabilities,
         attribute_rules=attribute_rules,
         choice_rules=choice_rules,
         grant_rules=grant_rules,
@@ -1087,6 +1100,11 @@ def _role_permits_tier(role: CompiledRole, command: str, tier: str) -> bool:
     """Return True if this one role lets its holder run a command at a tier."""
     if any(fnmatch(command, pattern) for pattern in role.tier_deny):
         return False
+    if any(fnmatch(command, pattern) for pattern in role.tier_withheld):
+        # Withheld by default, but an explicit grant can name one command out
+        # of the namespace. The templates capability does exactly that with
+        # `persistent_notification/subscribe`.
+        return any(fnmatch(command, pattern) for pattern in role.tier_allow)
     if any(fnmatch(command, pattern) for pattern in role.tier_allow):
         return True
     return TIER_ORDER.index(role.tier_max) >= TIER_ORDER.index(tier)
@@ -1153,6 +1171,21 @@ class Permissions:
         )
 
     @property
+    def allows_unbounded_templates(self) -> bool:
+        """Return True if any role may render a template beyond its named resources.
+
+        `render_template` is a read whatever its payload looks like: Home
+        Assistant reports every entity the render touched, and the response
+        filter narrows the answer to the entities the role can read. A custom
+        card's variables can contain a key that looks like a service call, which
+        is what used to classify the command as a mutation and refuse it before
+        the response could be checked.
+        """
+        return not self.pass_through and any(
+            role.allows_unbounded_templates for role in self.roles
+        )
+
+    @property
     def reaches_admin_tier(self) -> bool:
         """Return True if any role's ceiling is the administrative tier."""
         return self.pass_through or any(
@@ -1164,6 +1197,7 @@ class Permissions:
 
         Each role answers for itself and the answers are unioned. Within a role
         an explicit glob wins over the ranked comparison: its deny globs veto,
+        a withheld namespace refuses unless an allow glob names the command,
         then its allow globs grant, then its tier ceiling. `BASELINE_DENY` rides
         in every role's deny list, so what no role may do stays refused for all.
         """
