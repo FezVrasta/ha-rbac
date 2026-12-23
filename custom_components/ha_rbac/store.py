@@ -62,6 +62,28 @@ class RbacStore:
         }
         self.global_deny = dict(data.get("global_deny") or {})
 
+        # A stored order is presentation only, and it never moves a predefined
+        # role: those stay first in their canonical order. Custom roles added
+        # since the order was written (or omitted from a partial list) are
+        # appended in the order they were loaded rather than disappearing.
+        saved_order = data.get("role_order")
+        if isinstance(saved_order, list):
+            ordered: dict[str, dict[str, Any]] = {
+                role_id: role
+                for role_id, role in self.roles.items()
+                if role.get("system_generated")
+            }
+            for role_id in saved_order:
+                if (
+                    isinstance(role_id, str)
+                    and role_id in self.roles
+                    and not self.roles[role_id].get("system_generated")
+                ):
+                    ordered.setdefault(role_id, self.roles[role_id])
+            for role_id, role in self.roles.items():
+                ordered.setdefault(role_id, role)
+            self.roles = ordered
+
     @callback
     def async_add_listener(self, listener: Any) -> None:
         """Register a callback fired whenever stored data changes."""
@@ -85,9 +107,42 @@ class RbacStore:
                 },
                 "bindings": self.bindings,
                 "global_deny": self.global_deny,
+                # The roles dict only persists custom roles, so predefined
+                # roles would otherwise always sort ahead of custom ones on
+                # reload no matter how the custom roles were ordered.
+                "role_order": list(self.roles),
             }
         )
         self._notify()
+
+    async def async_reorder_roles(self, role_ids: list[str]) -> list[dict[str, Any]]:
+        """Set the order custom roles are listed in.
+
+        This is presentation only: every role is judged on its own, so order
+        does not change an allow or a deny. It is persisted because a list that
+        rearranges itself on reload reads as an edit being lost. Predefined
+        roles stay first in their canonical order, the way they cannot be
+        edited or deleted. Every role has to be named exactly once; accepting a
+        partial list would either append what was left out or hide it, both
+        surprising on an access-control screen.
+        """
+        unknown = [role_id for role_id in role_ids if role_id not in self.roles]
+        if unknown:
+            raise KeyError(f"unknown roles: {', '.join(unknown)}")
+        if len(role_ids) != len(self.roles) or len(set(role_ids)) != len(role_ids):
+            raise ValueError("role_ids must list every role exactly once")
+        predefined = [
+            role_id
+            for role_id, role in self.roles.items()
+            if role.get("system_generated")
+        ]
+        if role_ids[: len(predefined)] != predefined:
+            raise ValueError("predefined roles cannot be reordered")
+        ordered = {role_id: self.roles[role_id] for role_id in role_ids}
+        self.roles.clear()
+        self.roles.update(ordered)
+        await self._async_save()
+        return list(self.roles.values())
 
     async def async_create_role(self, role: dict[str, Any]) -> dict[str, Any]:
         """Create a custom role."""

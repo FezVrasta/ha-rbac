@@ -240,6 +240,20 @@ const STYLES = `
   ul.roles li[aria-selected="true"] {
     background: var(--primary-color); color: var(--text-primary-color, #fff);
   }
+  .role-label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .role-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .reorder { display: flex; gap: 2px; flex: 0 0 auto; }
+  .reorder button {
+    background: none; border: 0; color: inherit; cursor: pointer;
+    font: inherit; width: 28px; height: 28px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 50%; opacity: .75;
+  }
+  .reorder button:hover:not(:disabled) { opacity: 1;
+                                        background: rgba(128, 128, 128, .18); }
+  .reorder button:disabled { opacity: .25; cursor: default; }
+  .reorder button:focus-visible { opacity: 1; outline: 2px solid currentColor;
+                                  outline-offset: -2px; }
   .badge { font-size: var(--ha-font-size-xs, .68rem); opacity: .8;
            border: 1px solid currentColor; border-radius: 10px;
            padding: 1px 6px; white-space: nowrap; }
@@ -845,14 +859,35 @@ class HaRbacPanel extends HTMLElement {
   }
 
   _rolesView() {
+    const last = this._roles.length - 1;
+    const firstCustom = this._roles.findIndex(
+      (role) => !role.system_generated
+    );
     const list = this._roles
-      .map(
-        (role) => `
-        <li data-role="${esc(role.id)}" aria-selected="${this._selected === role.id}">
-          <span>${esc(role.name)}</span>
-          ${role.system_generated ? '<span class="badge">built in</span>' : ""}
-        </li>`
-      )
+      .map((role, index) => {
+        const name = esc(role.name);
+        const id = esc(role.id);
+        // Predefined roles come from code and are fixed, like their edit and
+        // delete buttons are absent. Only custom roles can be moved.
+        const controls = role.system_generated
+          ? ""
+          : `<span class="reorder">
+            <button type="button" data-move="up" data-move-id="${id}"
+              aria-label="Move ${name} up" title="Move up"
+              ${index === firstCustom ? "disabled" : ""}>&#8593;</button>
+            <button type="button" data-move="down" data-move-id="${id}"
+              aria-label="Move ${name} down" title="Move down"
+              ${index === last ? "disabled" : ""}>&#8595;</button>
+          </span>`;
+        return `
+        <li data-role="${id}" aria-selected="${this._selected === role.id}">
+          <div class="role-label">
+            <span class="role-name">${name}</span>
+            ${role.system_generated ? '<span class="badge">built in</span>' : ""}
+          </div>
+          ${controls}
+        </li>`;
+      })
       .join("");
 
     // With no roles the bare list is just empty space above a button, which
@@ -2501,6 +2536,16 @@ class HaRbacPanel extends HTMLElement {
     root.querySelectorAll("[data-role]").forEach((item) => {
       item.onclick = () => this._switchRole(item.dataset.role);
     });
+    root.querySelectorAll("[data-move]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        // The whole row opens the role, so moving it must not also open it.
+        event.stopPropagation();
+        this._moveRole(
+          button.dataset.moveId,
+          button.dataset.move === "up" ? -1 : 1
+        );
+      });
+    });
 
     const on = (id, handler) => {
       const el = root.getElementById(id);
@@ -2755,6 +2800,50 @@ class HaRbacPanel extends HTMLElement {
     }
     this._pending = null;
     await this._refresh(keepDraft);
+  }
+
+  async _moveRole(roleId, delta) {
+    // Built-in roles are pinned above every custom role, and editing a role
+    // is a separate action from moving it, so only custom rows can move.
+    const current = this._roles.find((role) => role.id === roleId);
+    const ids = this._roles.map((role) => role.id);
+    const from = ids.indexOf(roleId);
+    const to = from + delta;
+    if (
+      !current ||
+      current.system_generated ||
+      from < 0 ||
+      to < 0 ||
+      to >= ids.length ||
+      this._roles[to].system_generated
+    ) {
+      return;
+    }
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    try {
+      this._notice = null;
+      this._roles = await this._call("roles/reorder", { role_ids: ids });
+      this._notice = { kind: "ok", text: "Role order saved." };
+    } catch (err) {
+      // Keep the list as it was: the stored order is what a reload reads.
+      this._notice = { kind: "error", text: err.message || String(err) };
+    }
+    // Re-rendering remounts the editor, which would otherwise look at the
+    // draft as a fresh baseline and hide unsaved edits.
+    const baseline = this._baseline;
+    this._render();
+    this._baseline = baseline;
+    this._refreshDirty();
+    // Put focus back on the same role's control, using the opposite one when
+    // the move reached an end and disabled it, so keyboard moves can repeat.
+    const buttons = [...this.shadowRoot.querySelectorAll("[data-move]")];
+    const forRole = buttons.filter((button) => button.dataset.moveId === roleId);
+    const direction = delta < 0 ? "up" : "down";
+    const target =
+      forRole.find(
+        (button) => button.dataset.move === direction && !button.disabled
+      ) || forRole.find((button) => !button.disabled);
+    if (target) target.focus();
   }
 
   _createRole() {

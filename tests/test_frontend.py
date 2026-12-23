@@ -246,6 +246,27 @@ def test_the_denials_table_can_be_filtered_and_says_when() -> None:
     assert "_render()" not in listener, "a full render would steal focus mid-word"
 
 
+def test_roles_can_be_reordered_from_the_list() -> None:
+    """Only custom roles get move controls, and moving does not open the role."""
+    source = PANEL.read_text()
+
+    roles_view = source[source.index("_rolesView() {") :]
+    roles_view = roles_view[: roles_view.index("_mountEditor()")]
+    assert "role.system_generated\n          ? \"\"" in roles_view
+    assert 'data-move="up"' in roles_view
+    assert 'data-move="down"' in roles_view
+    assert "roles/reorder" in source
+
+    wiring = source[source.index('root.querySelectorAll("[data-move]")') :]
+    wiring = wiring[: wiring.index("const on =")]
+    assert "stopPropagation" in wiring, "a move button must not also select the role"
+    assert "_moveRole(" in wiring
+
+    move = source[source.index("async _moveRole(") :]
+    move = move[: move.index("_createRole(")]
+    assert "system_generated" in move, "moving must refuse predefined roles"
+
+
 def test_every_box_that_denies_an_app_is_read_back_when_a_role_is_saved() -> None:
     """`apps.deny` is one list written from two tables, and only one was read.
 

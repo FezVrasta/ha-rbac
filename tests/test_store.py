@@ -49,6 +49,56 @@ async def test_create_update_delete_custom_role(store: RbacStore) -> None:
     assert role["id"] not in store.roles
 
 
+async def test_reordering_roles_is_persisted(
+    hass: HomeAssistant, store: RbacStore
+) -> None:
+    """Custom roles can be reordered and survive a reload and a create."""
+    await store.async_create_role({"id": "guests", "name": "Guests"})
+    await store.async_create_role({"id": "kids", "name": "Kids"})
+    predefined = [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER, ROLE_READ_ONLY]
+    order = [*predefined, "kids", "guests"]
+
+    returned = await store.async_reorder_roles(order)
+
+    assert [role["id"] for role in returned] == order
+    assert list(store.roles) == order
+
+    reloaded = RbacStore(hass)
+    await reloaded.async_load()
+    assert list(reloaded.roles) == order
+
+    await reloaded.async_create_role({"id": "visitors", "name": "Visitors"})
+    assert list(reloaded.roles) == [*order, "visitors"]
+
+
+async def test_reordering_roles_requires_every_role_exactly_once(
+    store: RbacStore,
+) -> None:
+    """A partial or misspelled order must not silently hide or append roles."""
+    await store.async_create_role({"id": "guests", "name": "Guests"})
+    original = list(store.roles)
+
+    with pytest.raises(KeyError, match="unknown roles"):
+        await store.async_reorder_roles(["nope", *original[1:]])
+    with pytest.raises(ValueError, match="exactly once"):
+        await store.async_reorder_roles(original[:-1])
+    with pytest.raises(ValueError, match="exactly once"):
+        await store.async_reorder_roles([original[0], *original[:-1]])
+
+    assert list(store.roles) == original
+
+
+async def test_predefined_roles_cannot_be_reordered(store: RbacStore) -> None:
+    """Built-in roles stay pinned first and in their defined order."""
+    await store.async_create_role({"id": "guests", "name": "Guests"})
+    original = list(store.roles)
+
+    with pytest.raises(ValueError, match="predefined"):
+        await store.async_reorder_roles(["guests", *original[:-1]])
+
+    assert list(store.roles) == original
+
+
 async def test_deleting_a_role_unbinds_its_users(store: RbacStore) -> None:
     """A dangling binding would resolve to nothing and silently deny everything."""
     role = await store.async_create_role({"name": "Guests"})

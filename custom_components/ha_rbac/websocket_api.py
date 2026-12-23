@@ -32,6 +32,7 @@ COMMANDS = (
     "roles/create",
     "roles/update",
     "roles/delete",
+    "roles/reorder",
     "bindings/list",
     "bindings/set",
     "catalog",
@@ -68,6 +69,7 @@ def async_register(hass: HomeAssistant) -> None:
         handle_roles_create,
         handle_roles_update,
         handle_roles_delete,
+        handle_roles_reorder,
         handle_bindings_list,
         handle_bindings_set,
         handle_catalog,
@@ -170,6 +172,29 @@ async def handle_roles_delete(
         connection.send_error(msg["id"], websocket_api.ERR_NOT_ALLOWED, str(err))
         return
     connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/roles/reorder",
+        vol.Required("role_ids"): [str],
+    }
+)
+@websocket_api.async_response
+async def handle_roles_reorder(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Persist the order roles are listed in."""
+    try:
+        roles = await _data(hass).store.async_reorder_roles(msg["role_ids"])
+    except KeyError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
+        return
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    connection.send_result(msg["id"], roles)
 
 
 @websocket_api.require_admin

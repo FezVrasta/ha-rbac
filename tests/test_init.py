@@ -321,6 +321,50 @@ async def test_roles_crud_over_websocket(
     assert (await client.receive_json())["success"] is True
 
 
+async def test_roles_can_be_reordered_over_websocket(
+    hass: HomeAssistant, entry: MockConfigEntry, hass_ws_client: WebSocketGenerator
+) -> None:
+    """Custom role order survives a save; built-in roles stay pinned."""
+    client = await hass_ws_client(hass)
+    for name in ("Guests", "Kids"):
+        await client.send_json_auto_id(
+            {"type": f"{DOMAIN}/roles/create", "role": {"name": name}}
+        )
+        assert (await client.receive_json())["success"] is True
+
+    await client.send_json_auto_id({"type": f"{DOMAIN}/roles/list"})
+    original = [role["id"] for role in (await client.receive_json())["result"]]
+    reordered = [*original[:-2], original[-1], original[-2]]
+
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/roles/reorder", "role_ids": reordered}
+    )
+    response = await client.receive_json()
+    assert response["success"] is True
+    assert [role["id"] for role in response["result"]] == reordered
+
+    await client.send_json_auto_id({"type": f"{DOMAIN}/roles/list"})
+    listed = await client.receive_json()
+    assert [role["id"] for role in listed["result"]] == reordered
+
+    await client.send_json_auto_id(
+        {
+            "type": f"{DOMAIN}/roles/reorder",
+            "role_ids": [original[-1], *original[:-1]],
+        }
+    )
+    refused = await client.receive_json()
+    assert refused["success"] is False
+    assert refused["error"]["code"] == "invalid_format"
+
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/roles/reorder", "role_ids": original[:-1]}
+    )
+    missing = await client.receive_json()
+    assert missing["success"] is False
+    assert missing["error"]["code"] == "invalid_format"
+
+
 async def test_predefined_role_edit_is_refused(
     hass: HomeAssistant, entry: MockConfigEntry, hass_ws_client: WebSocketGenerator
 ) -> None:
