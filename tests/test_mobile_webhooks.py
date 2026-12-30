@@ -13,7 +13,7 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.ha_rbac.catalog import Catalog
 from custom_components.ha_rbac.const import DATA_RBAC
-from custom_components.ha_rbac.decide import Decider
+from custom_components.ha_rbac.decide import REASON_UNBOUNDED, Decider
 from custom_components.ha_rbac.denylog import DenyLog
 from custom_components.ha_rbac.filters import REGISTRY
 from custom_components.ha_rbac.mobile_webhooks import _Guard
@@ -36,7 +36,13 @@ def fake_mobile_app_fixture(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
         return handler
 
-    for name in ("call_service", "fire_event", "update_location", "mystery"):
+    for name in (
+        "call_service",
+        "fire_event",
+        "render_template",
+        "update_location",
+        "mystery",
+    ):
         commands[name] = _handler(name)
 
     package = types.ModuleType("homeassistant.components.mobile_app")
@@ -116,6 +122,12 @@ async def test_a_restricted_owner_cannot_act_outside_the_role_from_the_phone(
         "forbidden",
         HTTPStatus.BAD_REQUEST,
     )
+    assert await commands["render_template"](
+        hass, entry, {"probe": {"template": "{{ states('lock.front') }}"}}
+    ) == (
+        "forbidden",
+        HTTPStatus.BAD_REQUEST,
+    )
     assert await commands["mystery"](hass, entry, {}) == (
         "forbidden",
         HTTPStatus.BAD_REQUEST,
@@ -124,7 +136,41 @@ async def test_a_restricted_owner_cannot_act_outside_the_role_from_the_phone(
     assert {d["name"] for d in denylog.async_recent()} >= {
         "webhook call_service",
         "webhook fire_event",
+        "webhook render_template",
     }
+
+    # Admin-tier commands can be enabled without granting every entity.
+    limited = await hass.auth.async_create_user("Limited", group_ids=[GROUP_ID_USER])
+    elevated = await store.async_create_role(
+        {
+            "name": "Lights with admin tier",
+            "allow": {"entities": {"domains": {"light": {"read": True}}}},
+            "tiers": {"max": "admin", "allow": ["*"], "deny": []},
+        }
+    )
+    await store.async_set_binding(limited.id, [elevated["id"]])
+    perms = hass.data[DATA_RBAC].evaluator.async_permissions(limited)
+    assert not perms.full_access
+    assert perms.tier_allowed("webhook/render_template", "admin")
+    assert not perms.check_entity("lock.front", "read")
+    limited_entry = SimpleNamespace(data={CONF_USER_ID: limited.id})
+    light = {"template": "{{ states('light.kitchen') }}"}
+    for batch in (
+        {"static": {"template": "Welcome"}},
+        {"light": light},
+        {"light": light, "lock": {"template": "{{ states('lock.front') }}"}},
+    ):
+        denylog.async_clear()
+        assert await commands["render_template"](hass, limited_entry, batch) == (
+            "forbidden",
+            HTTPStatus.BAD_REQUEST,
+        )
+        assert ran == []
+        (denial,) = denylog.async_recent()
+        assert denial["user_id"] == limited.id
+        assert denial["name"] == "webhook render_template"
+        assert denial["reason"] == REASON_UNBOUNDED
+        assert denial["resources"] == []
 
     # The registration's own business and an unrestricted owner are left to Core.
     assert await commands["update_location"](hass, entry, {}) == "ran"
@@ -134,3 +180,37 @@ async def test_a_restricted_owner_cannot_act_outside_the_role_from_the_phone(
         )
         == "ran"
     )
+    assert (
+        await commands["render_template"](
+            hass,
+            SimpleNamespace(data={CONF_USER_ID: owner.id}),
+            {"probe": {"template": "{{ states('lock.front') }}"}},
+        )
+        == "ran"
+    )
+
+
+async def test_core_template_registration(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check the real command registry and Core's error response when available."""
+    webhook = pytest.importorskip("homeassistant.components.mobile_app.webhook")
+    commands = {"render_template": webhook.WEBHOOK_COMMANDS["render_template"]}
+    monkeypatch.setattr(webhook, "WEBHOOK_COMMANDS", commands)
+    await hass.auth.async_create_user("House owner", group_ids=["system-admin"])
+    user = await hass.auth.async_create_user("Reader", group_ids=[GROUP_ID_USER])
+    store = RbacStore(hass)
+    await store.async_load()
+    await store.async_set_binding(user.id, ["read_only"])
+    hass.data[DATA_RBAC] = SimpleNamespace(
+        evaluator=Evaluator(hass, store),
+        decider=Decider(hass, Catalog(hass), REGISTRY),
+        denylog=DenyLog(hass),
+    )
+    _Guard(hass).install()
+    entry = SimpleNamespace(data={CONF_USER_ID: user.id})
+    response = await commands["render_template"](
+        hass, entry, {"heading": {"template": "Welcome"}}
+    )
+    assert response.status == HTTPStatus.BAD_REQUEST
+    assert "forbidden" in response.text

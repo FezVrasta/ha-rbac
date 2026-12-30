@@ -31,7 +31,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 
 from .const import DATA_RBAC
-from .decide import KIND_WS
+from .decide import KIND_WS, REASON_UNBOUNDED, Decision
 from .denylog import Denial
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,7 +54,6 @@ JUDGED_AS = {
     "call_service": "call_service",
     "fire_event": "fire_event",
     "scan_tag": "fire_event",
-    "render_template": "render_template",
     "stream_camera": "camera/stream",
     "conversation_process": "conversation/process",
 }
@@ -80,13 +79,6 @@ def _payloads(command: str, data: Any) -> list[tuple[str, dict[str, Any]]]:
                 },
             )
         ]
-    if command == "render_template":
-        # One request carries several named templates; each is judged on its own.
-        return [
-            (judged_as, {"type": judged_as, "template": item.get("template", "")})
-            for item in data.values()
-            if isinstance(item, dict)
-        ] or [(judged_as, {"type": judged_as})]
     if command == "stream_camera":
         return [
             (
@@ -165,32 +157,44 @@ class _Guard:
         if permissions.full_access:
             return None
 
-        # A command this build does not know how to judge is refused rather than
-        # handed the registration owner's native permissions.
-        requests = (
-            _payloads(command, data)
-            if command in JUDGED_AS
-            else [(f"webhook/{command}", {"type": f"webhook/{command}"})]
+        # decide() permits render_template only because the websocket proxy
+        # filters its streamed result against listeners; a webhook returns
+        # rendered text directly with no response filter.
+        if command == "render_template":
+            decision = Decision(
+                allowed=False,
+                reason=REASON_UNBOUNDED,
+                detail="render_template response cannot be filtered on a webhook",
+            )
+        else:
+            # A command this build does not know how to judge is refused rather than
+            # handed the registration owner's native permissions.
+            requests = (
+                _payloads(command, data)
+                if command in JUDGED_AS
+                else [(f"webhook/{command}", {"type": f"webhook/{command}"})]
+            )
+            for name, payload in requests:
+                decision = rbac.decider.decide(permissions, KIND_WS, name, payload)
+                if not decision.allowed:
+                    break
+            else:
+                return None
+
+        rbac.denylog.async_record(
+            Denial(
+                user_id=user.id,
+                user_name=user.name or "",
+                kind="webhook",
+                name=f"webhook {command}",
+                reason=decision.reason,
+                resources=decision.resources,
+                detail=decision.detail,
+            )
         )
-        for name, payload in requests:
-            decision = rbac.decider.decide(permissions, KIND_WS, name, payload)
-            if decision.allowed:
-                continue
-            rbac.denylog.async_record(
-                Denial(
-                    user_id=user.id,
-                    user_name=user.name or "",
-                    kind="webhook",
-                    name=f"webhook {command}",
-                    reason=decision.reason,
-                    resources=decision.resources,
-                    detail=decision.detail,
-                )
-            )
-            return error_response(
-                "forbidden", decision.message or "Unauthorized", HTTPStatus.BAD_REQUEST
-            )
-        return None
+        return error_response(
+            "forbidden", decision.message or "Unauthorized", HTTPStatus.BAD_REQUEST
+        )
 
 
 @callback
