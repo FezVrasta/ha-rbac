@@ -11,7 +11,7 @@ python3 -m venv .venv
 ./scripts-test
 ```
 
-That pulls in `pytest-homeassistant-custom-component`, which packages Home Assistant's own test fixtures — so the suite needs nothing but the installed package, and runs identically here and in CI. It pins the oldest Home Assistant the integration supports. The second step installs the libraries of the two Home Assistant integrations the suite uses, at the versions that Home Assistant pins: the Supervisor's, and the built frontend, which is large (about 100 MB). Without the frontend, the check that needs it is skipped locally; in CI it fails.
+That pulls in `pytest-homeassistant-custom-component`, which packages Home Assistant's own test fixtures — so the suite needs nothing but the installed package, and runs identically here and in CI. It pins the oldest Home Assistant the integration supports. The second step installs the libraries of the Home Assistant integrations the suite uses, at the versions that Home Assistant pins: Bluetooth (for the test fixtures), Supervisor, and the built frontend, which is large (about 100 MB). Without the frontend, the check that needs it is skipped locally; in CI it fails.
 
 That package stops at Home Assistant 2026.10. For newer releases, and betas, Home Assistant publishes its own, `pytest-homeassistant`, versioned with Home Assistant. CI runs the suite four ways:
 

@@ -1,8 +1,9 @@
 """Install the libraries the suite needs from Home Assistant's own integrations.
 
 Home Assistant's test packages install Home Assistant but leave each
-integration's libraries to the project. The suite needs two:
+integration's libraries to the project. The suite needs these pins:
 
+- Bluetooth's, because the global HA fixture patches the adapter recovery API;
 - the Supervisor integration's, because the suite loads its websocket commands;
 - the frontend integration's, which is Home Assistant's built frontend, because
   `tests/test_home_assistant_surface.py` checks the panel against it.
@@ -20,7 +21,7 @@ import sys
 from pathlib import Path
 
 # The integrations the suite imports beyond what Home Assistant installs.
-INTEGRATIONS = ("frontend", "hassio")
+INTEGRATIONS = ("bluetooth", "frontend", "hassio")
 
 
 def main() -> None:
