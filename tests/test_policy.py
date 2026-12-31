@@ -21,6 +21,9 @@ from homeassistant.helpers import (
 from homeassistant.helpers import (
     entity_registry as er,
 )
+from homeassistant.helpers import (
+    label_registry as lr,
+)
 from homeassistant.setup import async_setup_component
 
 from custom_components.ha_rbac.catalog import Catalog
@@ -198,9 +201,10 @@ async def test_labels_desugar_to_entities(hass: HomeAssistant) -> None:
     """Labels are not a category HA's compiler knows; desugaring adds them."""
     ent_reg = er.async_get(hass)
     entry = ent_reg.async_get_or_create("light", "test", "unique3")
-    ent_reg.async_update_entity(entry.entity_id, labels={"shared"})
+    label = lr.async_get(hass).async_create("Shared")
+    ent_reg.async_update_entity(entry.entity_id, labels={label.label_id})
 
-    policy = desugar(hass, {"label_ids": {"shared": True}})
+    policy = desugar(hass, {"label_ids": {label.label_id: True}})
     assert entry.entity_id in policy[CAT_ENTITIES]["entity_ids"]
 
 

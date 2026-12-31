@@ -415,18 +415,21 @@ async def test_a_command_that_gates_on_admin_inline_is_admin_tier(
 ) -> None:
     """`supervisor/api`, `mqtt/subscribe` and `subscribe_events` check in their body.
 
-    They carry no decorator, so they derived as open, and a role held by an
+    They originally carried no decorator, so they derived as open, and a role held by an
     administrator who is not the owner reached them: Core restarts, every MQTT
     topic, the whole event bus. The payloads core lets anyone send stay open,
     which is what keeps ingress working for a restricted user.
     """
-    from homeassistant.components.hassio.websocket_api import (  # noqa: PLC0415
-        websocket_supervisor_api,
+    from homeassistant.components.hassio import (  # noqa: PLC0415
+        websocket_api as supervisor,
     )
     from homeassistant.components.websocket_api import commands  # noqa: PLC0415
 
     await async_setup_component(hass, "websocket_api", {})
-    hass.data["websocket_api"]["supervisor/api"] = (websocket_supervisor_api, None)
+    hass.data["websocket_api"]["supervisor/api"] = (
+        supervisor.websocket_supervisor_api,
+        None,
+    )
     catalog = Catalog(hass)
     catalog.rebuild()
 
@@ -434,10 +437,13 @@ async def test_a_command_that_gates_on_admin_inline_is_admin_tier(
     assert (
         catalog.tier_for("supervisor/api", {"endpoint": "/core/restart"}) == TIER_ADMIN
     )
-    assert (
-        catalog.tier_for("supervisor/api", {"endpoint": "/ingress/session"})
-        == TIER_OPEN
-    )
+    # Newer Core moved ingress to dedicated commands and made the entire
+    # supervisor/api command admin-only, including this old endpoint.
+    ingress_tier = catalog.tier_for("supervisor/api", {"endpoint": "/ingress/session"})
+    if hasattr(supervisor, "WS_NO_ADMIN_ENDPOINTS"):
+        assert ingress_tier == TIER_OPEN
+    else:
+        assert ingress_tier == TIER_ADMIN
     assert catalog.tier_for("subscribe_events", {"event_type": "call_service"}) == (
         TIER_ADMIN
     )
