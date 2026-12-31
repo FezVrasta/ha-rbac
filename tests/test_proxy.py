@@ -96,6 +96,17 @@ async def proxy_env_fixture(
 
     hass.http.app.router.add_route("GET", "/manifest.json", _manifest)
 
+    async def _camera(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(
+            headers={"Content-Type": 'multipart/x-mixed-replace; boundary="frame"'}
+        )
+        await response.prepare(request)
+        await response.write(b"--frame--\r\n")
+        await response.write_eof()
+        return response
+
+    hass.http.app.router.add_route("GET", "/rbac_camera", _camera)
+
     # The frontend index, as a view at "/" the way Home Assistant registers it.
     # `build_statics` skips "/" outright, so provenance cannot cover the index
     # and the `text/html` exemption is the only thing that lets it through --
@@ -1513,3 +1524,27 @@ async def test_only_subscribe_entities_gets_an_opening_frame(
     )
 
     assert first is None
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_type", "expected_body"),
+    [
+        ("/rbac_probe", "text/plain; charset=utf-8", b"ok"),
+        (
+            "/rbac_camera",
+            'multipart/x-mixed-replace; boundary="frame"',
+            b"--frame--\r\n",
+        ),
+    ],
+)
+async def test_preserves_upstream_content_type_parameters(
+    proxy_env: dict[str, Any], path: str, expected_type: str, expected_body: bytes
+) -> None:
+    """Preserve charset on buffered replies and multipart boundaries on streams."""
+    async with (
+        aiohttp.ClientSession() as session,
+        session.get(f"{proxy_env['base']}{path}") as response,
+    ):
+        assert response.status == HTTPStatus.OK
+        assert response.headers.getall("Content-Type") == [expected_type]
+        assert await response.read() == expected_body
