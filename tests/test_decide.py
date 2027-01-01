@@ -14,7 +14,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 
 from custom_components.ha_rbac.catalog import Catalog
-from custom_components.ha_rbac.const import GRANT_HISTORY, GRANT_LOGBOOK, TIER_OPEN
+from custom_components.ha_rbac.const import GRANT_HISTORY, GRANT_LOGBOOK, TIER_OPEN, TIER_USER
 from custom_components.ha_rbac.decide import (
     KIND_WS,
     REASON_APP,
@@ -78,6 +78,42 @@ async def test_render_template_is_judged_by_its_response(
     )
     assert decision.allowed is True
     assert decision.filter_response is True
+
+
+async def test_the_templates_capability_judges_render_template_as_a_read(
+    hass: HomeAssistant, decider: Decider
+) -> None:
+    """Custom-card variables can look like a service call without being one.
+
+    Without the capability the same payload is refused as a mutation that
+    named nothing. With it, `render_template` is a read whose response is
+    filtered, which is how every other render is judged.
+    """
+    payload = {
+        "type": "render_template",
+        "template": "{{ states('sun.sun') }}",
+        "variables": {"action": "light.turn_on"},
+    }
+    bare = decider.decide(_read_only(hass), KIND_WS, "render_template", payload)
+    assert bare.allowed is False
+    assert bare.reason == REASON_UNBOUNDED
+
+    role = compile_role(
+        hass,
+        {
+            "id": "templates",
+            "name": "templates",
+            "allow": {CAT_ENTITIES: {SUBCAT_ALL: {POLICY_READ: True}}},
+            "capabilities": ["templates"],
+            "tiers": {"max": TIER_USER, "allow": [], "deny": []},
+        },
+        PermissionLookup(er.async_get(hass), dr.async_get(hass)),
+    )
+    allowed = decider.decide(
+        Permissions(roles=[role]), KIND_WS, "render_template", payload
+    )
+    assert allowed.allowed is True
+    assert allowed.filter_response is True
 
 
 async def test_an_unregistered_template_command_is_denied(

@@ -238,6 +238,24 @@ async def test_capabilities_do_not_overlap(broad_catalog: Catalog) -> None:
             seen[command] = capability["id"]
 
 
+async def test_the_client_tools_switch_sits_outside_administration(
+    broad_catalog: Catalog,
+) -> None:
+    """The editor offers a switch where the job is done, not by command tier.
+
+    Administration is the default and holds the jobs that make the Settings
+    sidebar appear. Templates and client tools are used in a dashboard or on a
+    phone, so they are offered under Additional permissions instead; the tier
+    gate and the admin reporting are unchanged by where the checkbox is drawn.
+    """
+    sections = {
+        capability["id"]: capability["section"]
+        for capability in broad_catalog.capabilities()
+    }
+    assert sections.pop("templates") == "additional"
+    assert set(sections.values()) == {"administration"}
+
+
 async def test_the_predefined_roles_name_real_capabilities() -> None:
     """An unknown capability id grants nothing and raises nothing.
 
